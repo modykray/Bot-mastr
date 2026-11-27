@@ -15,37 +15,22 @@ const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const axios = require('axios');
-const FormData = require('form-data');
 
-// ─── قراءة ملف .env ──────────────────────────────────────────
-require('dotenv').config(); // السطر ده هو اللي هيقرا المفتاح من ملف الـ env
+const admin = require('./commands/admin');
+const fun = require('./commands/fun');
 
 // ─── إعدادات البوت ──────────────────────────────────────────
-const BOT_NUMBER = '201044013292';
-
-// ✅ المفتاح هنا بياخده من ملف .env مش باين في الكود
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY; 
-
-let botEnabled = true; // ✅ تم إصلاح مشكلة الخطأ
+const BOT_NUMBER = process.env.BOT_NUMBER || '201044013292';
 
 const AUTH_FOLDER = path.join(__dirname, 'auth_info');
 const ASSETS_FOLDER = path.join(__dirname, 'assets');
-const TEMP_FOLDER = path.join(__dirname, 'temp');
+const DATA_FOLDER = path.join(__dirname, 'data');
+const ANTILINK_FILE = path.join(DATA_FOLDER, 'antilink.json');
 
 const logger = pino({ level: 'silent' });
 
-// ─── دوال مساعدة ────────────────────────────────────────────
-function isBotNumber(phone) {
-  if (!phone) return false;
-  const cleanPhone = phone.split('@')[0];
-  return cleanPhone === BOT_NUMBER;
-}
-
 function isBotJid(jid) {
-  if (!jid) return false;
-  const phone = jid.split('@')[0];
-  return phone === BOT_NUMBER;
+  return !!jid && jid.split('@')[0].split(':')[0] === BOT_NUMBER;
 }
 
 // ─── إسكات الضجيج ──────────────────────────────────────────────
@@ -67,172 +52,41 @@ console.log = (...args) => {
   _origLog(...args);
 };
 
-// ─── إنشاء المجلدات ──────────────────────────────────────────
-fs.mkdirSync(TEMP_FOLDER, { recursive: true });
+// ─── منع الروابط (لكل جروب لوحده، يتحفظ في data/antilink.json) ───
+// الافتراضي: شغال في كل الجروبات. الأدمن بيقفله بـ .منع_روابط ايقاف
+fs.mkdirSync(DATA_FOLDER, { recursive: true });
+let antiLinkOff = {};
+try { antiLinkOff = JSON.parse(fs.readFileSync(ANTILINK_FILE, 'utf8')); } catch { antiLinkOff = {}; }
 
-// ─── دوال إرسال الصوت ──────────────────────────────────────────
-let lastAudioTimes = {
-  'بتيجي': 0,
-  'ععع': 0,
-  'وه': 0,
-  'ترو': 0
+const isAntiLinkOn = (groupJid) => !antiLinkOff[groupJid];
+function setAntiLink(groupJid, on) {
+  if (on) delete antiLinkOff[groupJid]; else antiLinkOff[groupJid] = true;
+  try { fs.writeFileSync(ANTILINK_FILE, JSON.stringify(antiLinkOff, null, 2)); }
+  catch (e) { console.error('❌ فشل حفظ إعداد منع الروابط:', e.message); }
+}
+
+// من غير الفلاج g عشان .test() ميتغيرش بين المرات
+const URL_REGEX = /(https?:\/\/\S+|www\.\S+|\b[a-z0-9-]+\.(?:com|net|org|io|me|co|tv|gg|xyz|info|app|link|ly|be)\b\S*)/i;
+
+// ─── الأصوات (من غير نقطة) مع كول داون دقيقة لكل صوت ──────────
+const VOICES = {
+  'بتيجي': 'bt7.m4a',
+  'ععع': 'aaa3.m4a',
+  'وه': 'T3.m4p',
+  'ترو': 'Ym3.m4a',
 };
+const lastAudioTimes = {};
 
-async function sendAudio(sock, from, command) {
+async function sendAudio(sock, from, word) {
   const now = Date.now();
-  if (now - lastAudioTimes[command] < 60000) return;
-  lastAudioTimes[command] = now;
-  
-  let audioFile;
-  if (command === 'بتيجي') audioFile = 'bt7.m4a';
-  else if (command === 'ععع') audioFile = 'aaa3.m4a';
-  else if (command === 'وه') audioFile = 'T3.m4p';
-  else if (command === 'ترو') audioFile = 'Ym3.m4a';
-  
-  const audioPath = path.join(ASSETS_FOLDER, audioFile);
-  if (fs.existsSync(audioPath)) {
-    try {
-      await sock.sendMessage(from, {
-        audio: { url: audioPath },
-        mimetype: 'audio/mp4',
-        ptt: true
-      });
-    } catch (e) {
-      console.error(`❌ فشل إرسال الصوت:`, e.message);
-    }
-  }
-}
-
-// ─── دوال ChatGPT ────────────────────────────────────────────
-
-// 1️⃣ الرد على النصوص
-async function askChatGPT(prompt) {
+  if (now - (lastAudioTimes[word] || 0) < 60000) return;
+  lastAudioTimes[word] = now;
+  const audioPath = path.join(ASSETS_FOLDER, VOICES[word]);
+  if (!fs.existsSync(audioPath)) return;
   try {
-    const response = await axios.post(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        model: 'gpt-3.5-turbo',
-        messages: [
-          { role: 'system', content: 'أنت مساعد ذكي ومفيد. رد بالعربية الفصحى أو العامية حسب سؤال المستخدم.' },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: 1000,
-        temperature: 0.7,
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${OPENAI_API_KEY}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-    
-    return response.data.choices[0].message.content;
-  } catch (error) {
-    console.error('❌ خطأ في ChatGPT:', error.response?.data || error.message);
-    return '⚠️ عذراً، حدث خطأ في الاتصال بالذكاء الاصطناعي. حاول مرة أخرى.';
-  }
-}
-
-// 2️⃣ توليد صور (DALL-E)
-async function generateImage(prompt) {
-  try {
-    const response = await axios.post(
-      'https://api.openai.com/v1/images/generations',
-      {
-        model: 'dall-e-3',
-        prompt: prompt,
-        n: 1,
-        size: '1024x1024',
-        quality: 'standard',
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${OPENAI_API_KEY}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-    
-    return response.data.data[0].url;
-  } catch (error) {
-    console.error('❌ خطأ في توليد الصورة:', error.response?.data || error.message);
-    return null;
-  }
-}
-
-// 3️⃣ تعديل صورة
-async function editImage(imageUrl, prompt) {
-  try {
-    const imageResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' });
-    const imageBuffer = Buffer.from(imageResponse.data);
-    
-    const tempImagePath = path.join(TEMP_FOLDER, `edit_${Date.now()}.png`);
-    fs.writeFileSync(tempImagePath, imageBuffer);
-    
-    const formData = new FormData();
-    formData.append('image', fs.createReadStream(tempImagePath));
-    formData.append('prompt', prompt);
-    formData.append('n', '1');
-    formData.append('size', '1024x1024');
-    
-    const response = await axios.post(
-      'https://api.openai.com/v1/images/edits',
-      formData,
-      {
-        headers: {
-          'Authorization': `Bearer ${OPENAI_API_KEY}`,
-          ...formData.getHeaders()
-        }
-      }
-    );
-    
-    fs.unlinkSync(tempImagePath);
-    return response.data.data[0].url;
-  } catch (error) {
-    console.error('❌ خطأ في تعديل الصورة:', error.response?.data || error.message);
-    return null;
-  }
-}
-
-// 4️⃣ تحليل صورة
-async function analyzeImage(imageUrl) {
-  try {
-    const imageResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' });
-    const base64Image = Buffer.from(imageResponse.data).toString('base64');
-    
-    const response = await axios.post(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        model: 'gpt-4-vision-preview',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'وصف هذه الصورة بالتفصيل باللغة العربية:' },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:image/jpeg;base64,${base64Image}`
-                }
-              }
-            ]
-          }
-        ],
-        max_tokens: 500,
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${OPENAI_API_KEY}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-    
-    return response.data.choices[0].message.content;
-  } catch (error) {
-    console.error('❌ خطأ في تحليل الصورة:', error.response?.data || error.message);
-    return '⚠️ لم أستطع تحليل الصورة.';
+    await sock.sendMessage(from, { audio: { url: audioPath }, mimetype: 'audio/mp4', ptt: true });
+  } catch (e) {
+    console.error('❌ فشل إرسال الصوت:', e.message);
   }
 }
 
@@ -262,246 +116,100 @@ async function isUserAdmin(sock, groupJid, participantJid) {
   }
 }
 
-// ─── معالجة الرسائل ────────────────────────────────────────────
-let processingMessages = new Set(); // لمنع التكرار
+// ─── الأوامر (بنقطة) ───────────────────────────────────────
+const ADMIN_COMMANDS = {
+  '.انطر': admin.kick,
+  '.رفاعي': admin.promote,
+  '.شدفيه': admin.demote,
+  '.قفل': admin.closeGroup,
+  '.فتح': admin.openGroup,
+  '.منشن': admin.mentionAll,
+  '.مسح': admin.deleteMsg,
+  '.اسم_جروب': admin.changeGroupName,
+  '.وصف_جروب': admin.changeGroupDesc,
+  '.منع_روابط': admin.antiLink,
+};
+const PUBLIC_COMMANDS = {
+  '.اوامر': fun.help,
+  '.بنج': fun.ping,
+  '.جوزني': fun.marry,
+  '.جمالي': fun.beautyRate,
+  '.حب': fun.loveRate,
+};
 
 async function handleMessage(sock, msg) {
-  try {
-    if (!msg.message) return;
-    if (isJidBroadcast(msg.key.remoteJid)) return;
+  if (!msg.message) return;
+  if (isJidBroadcast(msg.key.remoteJid)) return;
 
-    const from = msg.key.remoteJid;
-    const isGrp = from?.endsWith('@g.us');
-    const sender = isGrp ? msg.key.participant : msg.key.remoteJid;
-    const senderPhone = sender?.split('@')[0];
-    
-    // منع التكرار
-    const msgId = msg.key.id;
-    if (processingMessages.has(msgId)) return;
-    processingMessages.add(msgId);
-    setTimeout(() => processingMessages.delete(msgId), 5000);
-    
-    // استخراج النص والصور
-    let body = msg.message?.conversation ||
-               msg.message?.extendedTextMessage?.text || '';
-    
-    const imageCaption = msg.message?.imageMessage?.caption || '';
-    const hasImage = !!msg.message?.imageMessage;
-    
-    const fullText = body || imageCaption;
-    
-    if (!botEnabled) return;
-    if (!fullText) return;
+  const from = msg.key.remoteJid;
+  const isGroup = !!from?.endsWith('@g.us');
+  const sender = msg.key.fromMe ? `${BOT_NUMBER}@s.whatsapp.net`
+                                : (isGroup ? msg.key.participant : from);
 
-    // ─── أوامر الصوت (بدون نقطة) ──────────────────────────────
-    const trimmed = fullText.trim();
-    
-    if (trimmed === 'بتيجي') {
-      await sendAudio(sock, from, 'بتيجي');
-      return;
-    }
-    if (trimmed === 'ععع') {
-      await sendAudio(sock, from, 'ععع');
-      return;
-    }
-    if (trimmed === 'وه') {
-      await sendAudio(sock, from, 'وه');
-      return;
-    }
-    if (trimmed === 'ترو') {
-      await sendAudio(sock, from, 'ترو');
-      return;
-    }
+  const text = (msg.message.conversation ||
+                msg.message.extendedTextMessage?.text ||
+                msg.message.imageMessage?.caption ||
+                msg.message.videoMessage?.caption || '').trim();
+  if (!text) return;
 
-    // ─── الرد على أي رسالة (حتى بدون نقطة) ────────────────────
-    if (!fullText.startsWith('.')) {
-      if (msg.message?.audioMessage || msg.message?.imageMessage || msg.message?.videoMessage) {
-        return;
-      }
-      
-      console.log(`💬 ${sender?.split('@')[0]} قال: ${fullText}`);
-      await sock.sendPresenceUpdate('composing', from);
-      
-      const reply = await askChatGPT(fullText);
-      
-      await sock.sendMessage(from, {
-        text: `🤖 ${reply}`
-      }, { quoted: msg });
-      return;
+  if (VOICES[text]) return sendAudio(sock, from, text);
+  if (!text.startsWith('.')) return;
+
+  const parts = text.split(/\s+/);
+  const command = parts[0].toLowerCase();
+  const args = parts.slice(1);
+  const ctx = {
+    sock, msg, from, sender, isGroup, args,
+    antiLinkOn: isGroup && isAntiLinkOn(from),
+    setAntiLink,
+  };
+
+  if (PUBLIC_COMMANDS[command]) return PUBLIC_COMMANDS[command](ctx);
+
+  if (ADMIN_COMMANDS[command]) {
+    const allowed = msg.key.fromMe || isBotJid(sender) ||
+      (isGroup && await isUserAdmin(sock, from, sender));
+    if (!allowed) {
+      return sock.sendMessage(from, { text: '⛔ الأمر ده للأدمن بس' }, { quoted: msg });
     }
-
-    // ─── الأوامر التي تبدأ بنقطة ──────────────────────────────
-    const parts = fullText.trim().split(/\s+/);
-    const command = parts[0].toLowerCase();
-    const args = parts.slice(1);
-    const prompt = args.join(' ');
-
     console.log(`[BOT] ${sender?.split('@')[0]} → ${command}`);
+    return ADMIN_COMMANDS[command](ctx);
+  }
+}
 
-    switch (command) {
+// ─── منع الروابط ───────────────────────────────────────────
+async function checkLink(sock, m) {
+  const from = m.key.remoteJid;
+  if (!from?.endsWith('@g.us')) return;          // في الجروبات بس
+  if (!isAntiLinkOn(from)) return;               // مقفول للجروب ده
+  const sender = m.key.participant;
+  if (m.key.fromMe || isBotJid(sender)) return;
 
-      // ─── منع الروابط ──────────────────────────────────────────
-      case '.منع_روابط': {
-        await sock.sendMessage(from, {
-          text: `✅ *تم تفعيل منع الروابط*\n📌 أي رابط هيتحذف تلقائياً\n👑 الأدمن معفيين`
-        }, { quoted: msg });
-        break;
-      }
+  const body = m.message?.conversation ||
+               m.message?.extendedTextMessage?.text ||
+               m.message?.imageMessage?.caption ||
+               m.message?.videoMessage?.caption || '';
+  if (!URL_REGEX.test(body)) return;
+  if (await isUserAdmin(sock, from, sender)) return;
 
-      // ─── سؤال ChatGPT (ب نقطة) ──────────────────────────────
-      case '.سؤال':
-      case '.اسأل':
-      case '.كيف_حالك': {
-        if (!prompt) {
-          await sock.sendMessage(from, {
-            text: '❌ اكتب السؤال بعد الأمر\nمثال: `.سؤال كيف حالك؟`'
-          }, { quoted: msg });
-          break;
-        }
-        
-        await sock.sendPresenceUpdate('composing', from);
-        const reply = await askChatGPT(prompt);
-        
-        await sock.sendMessage(from, {
-          text: `🤖 *الرد:*\n${reply}`
-        }, { quoted: msg });
-        break;
-      }
-
-      // ─── توليد صورة ──────────────────────────────────────────
-      case '.صورة':
-      case '.توليد':
-      case '.ارسم': {
-        if (!prompt) {
-          await sock.sendMessage(from, {
-            text: '❌ اكتب وصف الصورة بعد الأمر\nمثال: `.صورة غروب شمس على البحر`'
-          }, { quoted: msg });
-          break;
-        }
-        
-        await sock.sendMessage(from, { text: '🎨 جاري رسم الصورة...' }, { quoted: msg });
-        const imageUrl = await generateImage(prompt);
-        
-        if (imageUrl) {
-          const imgResponse = await axios.get(imageUrl, { responseType: 'arraybuffer' });
-          await sock.sendMessage(from, {
-            image: Buffer.from(imgResponse.data),
-            caption: `🖼️ *الصورة المولدة:*\n"${prompt}"`
-          }, { quoted: msg });
-        } else {
-          await sock.sendMessage(from, {
-            text: '❌ فشل في توليد الصورة. حاول مرة أخرى.'
-          }, { quoted: msg });
-        }
-        break;
-      }
-
-      // ─── تحسين جودة الصورة ──────────────────────────────────
-      case '.حسن_الصورة':
-      case '.تعديل':
-      case '.تحسين': {
-        if (!hasImage) {
-          await sock.sendMessage(from, {
-            text: '❌ أرسل صورة مع الأمر\nمثال: ابعث صورة واكتب تحتها `.تحسين اجعلها أكثر وضوحاً`'
-          }, { quoted: msg });
-          break;
-        }
-        
-        if (!prompt) {
-          await sock.sendMessage(from, {
-            text: '❌ اكتب التعديل المطلوب\nمثال: `.تحسين اجعل الخلفية غروب شمس`'
-          }, { quoted: msg });
-          break;
-        }
-        
-        await sock.sendMessage(from, { text: '🎨 جاري تحسين الصورة...' }, { quoted: msg });
-        
-        const media = await sock.downloadMediaMessage(msg.message);
-        if (media) {
-          const tempPath = path.join(TEMP_FOLDER, `temp_${Date.now()}.jpg`);
-          fs.writeFileSync(tempPath, media);
-          
-          const formData = new FormData();
-          formData.append('image', fs.createReadStream(tempPath));
-          
-          const uploadResponse = await axios.post('https://tmp.ninja/upload.php', formData, {
-            headers: formData.getHeaders()
-          });
-          
-          const uploadedUrl = uploadResponse.data.url;
-          const editedImageUrl = await editImage(uploadedUrl, prompt);
-          
-          fs.unlinkSync(tempPath);
-          
-          if (editedImageUrl) {
-            const imgResponse = await axios.get(editedImageUrl, { responseType: 'arraybuffer' });
-            await sock.sendMessage(from, {
-              image: Buffer.from(imgResponse.data),
-              caption: `✨ *الصورة بعد التعديل:*\n"${prompt}"`
-            }, { quoted: msg });
-          } else {
-            await sock.sendMessage(from, {
-              text: '❌ فشل في تحسين الصورة.'
-            }, { quoted: msg });
-          }
-        } else {
-          await sock.sendMessage(from, {
-            text: '❌ لم أستطع تحميل الصورة.'
-          }, { quoted: msg });
-        }
-        break;
-      }
-
-      // ─── وصف الصورة ──────────────────────────────────────────
-      case '.وصف':
-      case '.حلل':
-      case '.شوف': {
-        if (!hasImage) {
-          await sock.sendMessage(from, {
-            text: '❌ أرسل صورة مع الأمر\nمثال: ابعث صورة واكتب تحتها `.وصف`'
-          }, { quoted: msg });
-          break;
-        }
-        
-        await sock.sendMessage(from, { text: '👁️ جاري تحليل الصورة...' }, { quoted: msg });
-        
-        const media = await sock.downloadMediaMessage(msg.message);
-        if (media) {
-          const tempPath = path.join(TEMP_FOLDER, `temp_${Date.now()}.jpg`);
-          fs.writeFileSync(tempPath, media);
-          
-          const formData = new FormData();
-          formData.append('image', fs.createReadStream(tempPath));
-          
-          const uploadResponse = await axios.post('https://tmp.ninja/upload.php', formData, {
-            headers: formData.getHeaders()
-          });
-          
-          const uploadedUrl = uploadResponse.data.url;
-          const description = await analyzeImage(uploadedUrl);
-          
-          fs.unlinkSync(tempPath);
-          
-          await sock.sendMessage(from, {
-            text: `📝 *وصف الصورة:*\n${description}`
-          }, { quoted: msg });
-        } else {
-          await sock.sendMessage(from, {
-            text: '❌ لم أستطع تحميل الصورة.'
-          }, { quoted: msg });
-        }
-        break;
-      }
-
-      default: break;
-    }
-  } catch (e) {
-    console.error('خطأ:', e.message);
+  try {
+    await sock.sendMessage(from, {
+      delete: { remoteJid: from, fromMe: false, id: m.key.id, participant: sender },
+    });
+    await sock.sendMessage(from, {
+      text: '🚫 *تم حذف الرابط*\n📌 ممنوع إرسال روابط\n👑 الأدمن فقط مسموح لهم',
+    });
+    console.log(`🗑 تم حذف رابط من ${sender?.split('@')[0]}`);
+  } catch (err) {
+    console.error('❌ فشل حذف الرابط:', err.message);
   }
 }
 
 // ─── البوت الأساسي ──────────────────────────────────────────
+let stopped = false; // بيبقى true لو الجلسة اتفصلت (loggedOut)
+
 async function startBot() {
+  if (stopped) return;
   fs.mkdirSync(AUTH_FOLDER, { recursive: true });
 
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
@@ -509,7 +217,6 @@ async function startBot() {
 
   console.log(`\n🚀 جاري الاتصال... واتساب: ${version.join('.')}`);
   console.log(`🤖 رقم البوت: ${BOT_NUMBER}`);
-  console.log(`🔑 مفتاح API: تم تحميله بنجاح من ملف .env (مخفي)`);
 
   const sock = makeWASocket({
     version, logger,
@@ -542,79 +249,41 @@ async function startBot() {
     if (connection === 'close') {
       const errCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
       console.log(`⚠️ انقطع الاتصال (${errCode})`);
-      setTimeout(startBot, 5000);
+      if (errCode === DisconnectReason.loggedOut) {
+        stopped = true;
+        console.error('🛑 الجلسة اتفصلت (loggedOut). البوت وقف.');
+        console.error('👉 امسح مجلد auth_info وشغّل البوت تاني (npm start) واعمل ربط جديد بالكود.');
+        return;
+      }
+      setTimeout(() => startBot().catch(e => console.error('خطأ في إعادة الاتصال:', e.message)), 5000);
     }
   });
 
-  // ─── معالجة كل الرسائل ──────────────────────────────────
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
-    
     for (const m of messages) {
-      // منع الروابط (للأعضاء العاديين)
-      const from = m.key.remoteJid;
-      const isGrp = from?.endsWith('@g.us');
-      const sender = isGrp ? m.key.participant : m.key.remoteJid;
-      
-      const msgBody = m.message?.conversation ||
-                     m.message?.extendedTextMessage?.text ||
-                     m.message?.imageMessage?.caption ||
-                     m.message?.videoMessage?.caption || '';
-      
-      const urlRegex = /(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9-]+\.[a-zA-Z]{2,}\S*)/gi;
-      const hasLink = urlRegex.test(msgBody);
-      
-      if (hasLink && !isBotJid(sender) && !m.key.fromMe) {
-        let isAdmin = false;
-        if (isGrp) {
-          isAdmin = await isUserAdmin(sock, from, sender);
-        }
-        
-        if (!isAdmin) {
-          try {
-            await sock.sendMessage(from, {
-              delete: {
-                remoteJid: from,
-                fromMe: false,
-                id: m.key.id,
-                participant: m.key.participant
-              }
-            });
-            
-            await sock.sendMessage(from, {
-              text: `🚫 *تم حذف الرابط*\n📌 ممنوع إرسال روابط\n👑 الأدمن فقط مسموح لهم`
-            });
-            
-            console.log(`🗑 تم حذف رابط من ${sender?.split('@')[0]}`);
-          } catch (err) {
-            console.error('❌ فشل حذف الرابط:', err.message);
-          }
-        }
+      try {
+        await checkLink(sock, m);
+        await handleMessage(sock, m);
+      } catch (e) {
+        console.error('خطأ:', e.message);
       }
-      
-      // معالجة باقي الأوامر (الرد على البوت نفسه)
-      await handleMessage(sock, m);
     }
   });
 }
 
 // ─── تشغيل البوت ────────────────────────────────────────────
-console.log('╔═══════════════════════════════════╗');
-console.log('║    🤖  بوت ChatGPT المتكامل       ║');
-console.log(`║  📱  ${BOT_NUMBER}   ║`);
-console.log('╚═══════════════════════════════════╝');
+console.log(`🤖 بوت واتساب - ${BOT_NUMBER}`);
 
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('🤖 بوت ChatGPT شغال 24/7 🚀');
-}).listen(PORT, () => {
-  console.log(`✅ بورت مفتوح على ${PORT}`);
-});
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('🤖 البوت شغال');
+}).listen(PORT, () => console.log(`✅ بورت مفتوح على ${PORT}`));
 
 startBot().catch(e => {
   console.error('خطأ فادح:', e.message);
-  setTimeout(startBot, 5000);
+  setTimeout(() => startBot().catch(() => {}), 5000);
 });
 
 process.on('uncaughtException', e => console.error('uncaught:', e.message));

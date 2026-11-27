@@ -1,14 +1,15 @@
 {
-  "name": "eren-bot",
-  "version": "1.0.0",
-  "description": "ايرن بوت",
+  "name": "bot-mastr",
+  "version": "1.1.0",
+  "description": "بوت واتساب (Baileys): أصوات مضحكة، منع روابط لكل جروب، وأوامر أدمن",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
+  "license": "ISC",
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
     "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.9",
     "pino": "^8.17.2"
   }
 }
