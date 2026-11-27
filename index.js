@@ -206,6 +206,7 @@ async function checkLink(sock, m) {
 }
 
 // ─── البوت الأساسي ──────────────────────────────────────────
+let lastPairAt = 0; // وقت آخر كود ربط اتطلب (عشان منطلبش كود جديد كل شوية ونبوّظ القديم)
 let stopped = false; // بيبقى true لو الجلسة اتفصلت (loggedOut)
 
 async function startBot() {
@@ -230,13 +231,15 @@ async function startBot() {
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-    if (qr && !sock.authState.creds.registered) {
+    if (qr && !sock.authState.creds.registered && Date.now() - lastPairAt > 170000) {
+      lastPairAt = Date.now();
       try {
         const code = await sock.requestPairingCode(BOT_NUMBER);
         const display = String(code).replace(/(.{4})/g, '$1-').slice(0, -1);
         console.log('\n╔══════════════════════════════════════╗');
         console.log(`║   🔑  كود الربط : ${display.padEnd(12)}  ║`);
         console.log('╚══════════════════════════════════════╝');
+        console.log(`⏱ الكود اتطلب ${new Date().toISOString()} - اكتبه في واتساب خلال دقيقتين`);
       } catch (err) {
         console.error('❌ فشل الكود:', err.message);
       }
