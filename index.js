@@ -23,7 +23,6 @@ const fun = require('./commands/fun');
 const BOT_NUMBER = process.env.BOT_NUMBER || '201044013292';
 
 const AUTH_FOLDER = process.env.AUTH_FOLDER || path.join(__dirname, 'auth_info');
-const ASSETS_FOLDER = path.join(__dirname, 'assets');
 const DATA_FOLDER = path.join(__dirname, 'data');
 const ANTILINK_FILE = path.join(DATA_FOLDER, 'antilink.json');
 
@@ -67,28 +66,6 @@ function setAntiLink(groupJid, on) {
 
 // من غير الفلاج g عشان .test() ميتغيرش بين المرات
 const URL_REGEX = /(https?:\/\/\S+|www\.\S+|\b[a-z0-9-]+\.(?:com|net|org|io|me|co|tv|gg|xyz|info|app|link|ly|be)\b\S*)/i;
-
-// ─── الأصوات (من غير نقطة) مع كول داون دقيقة لكل صوت ──────────
-const VOICES = {
-  'بتيجي': 'bt7.m4a',
-  'ععع': 'aaa3.m4a',
-  'وه': 'T3.m4p',
-  'ترو': 'Ym3.m4a',
-};
-const lastAudioTimes = {};
-
-async function sendAudio(sock, from, word) {
-  const now = Date.now();
-  if (now - (lastAudioTimes[word] || 0) < 60000) return;
-  lastAudioTimes[word] = now;
-  const audioPath = path.join(ASSETS_FOLDER, VOICES[word]);
-  if (!fs.existsSync(audioPath)) return;
-  try {
-    await sock.sendMessage(from, { audio: { url: audioPath }, mimetype: 'audio/mp4', ptt: true });
-  } catch (e) {
-    console.error('❌ فشل إرسال الصوت:', e.message);
-  }
-}
 
 // ─── التحقق من الأدمن ──────────────────────────────────────────
 const adminCache = new Map();
@@ -152,7 +129,6 @@ async function handleMessage(sock, msg) {
                 msg.message.videoMessage?.caption || '').trim();
   if (!text) return;
 
-  if (VOICES[text]) return sendAudio(sock, from, text);
   if (!text.startsWith('.')) return;
 
   const parts = text.split(/\s+/);
