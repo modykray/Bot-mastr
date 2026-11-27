@@ -22,7 +22,7 @@ const fun = require('./commands/fun');
 // ─── إعدادات البوت ──────────────────────────────────────────
 const BOT_NUMBER = process.env.BOT_NUMBER || '201044013292';
 
-const AUTH_FOLDER = path.join(__dirname, 'auth_info');
+const AUTH_FOLDER = process.env.AUTH_FOLDER || path.join(__dirname, 'auth_info');
 const ASSETS_FOLDER = path.join(__dirname, 'assets');
 const DATA_FOLDER = path.join(__dirname, 'data');
 const ANTILINK_FILE = path.join(DATA_FOLDER, 'antilink.json');
